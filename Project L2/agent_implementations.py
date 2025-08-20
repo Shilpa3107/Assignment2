@@ -512,7 +512,7 @@ class AccountManagementAgent(BaseAgent):
         """Retrieve account details using the Account API."""
         try:
             url = f"http://localhost:8000/api/accounts/{account_id}"
-            response = await asyncio.to_thread(requests.get, url)
+            response = await asyncio.to_thread(requests.get, url, timeout=10) # Added timeout
             response.raise_for_status()
             logger.info(f"Account API response: {response}")
             logger.info(f"Account API response status: {response.status_code}")
@@ -537,10 +537,11 @@ class AccountManagementAgent(BaseAgent):
         Process an account management query.
         For this scenario, we'll assume that the account id might be extracted from the query.
         If not, you could use a default value or query context.
+        This agent handles subscription queries, simple changes, and permission checks by referencing account info.
         """
         import re
 
-        # Extract an account id from the query (e.g., ACC-1111). This is just one approach.
+        # Extract an account id from the query (e.g., ACC-1234). This is just one approach.
         account_id = None
         account_match = re.search(r"ACC-\d+", query)
         if account_match:
@@ -548,7 +549,7 @@ class AccountManagementAgent(BaseAgent):
         
         # For testing purposes, if no account id is provided, use a dummy account id.
         if not account_id:
-            account_id = "ACC-1111"
+            account_id = "ACC-1234" # Using a more generic dummy ID
         
         logger.info(f"Account ID extracted: {account_id}")
         
@@ -559,11 +560,16 @@ class AccountManagementAgent(BaseAgent):
         # For this scenario we expect account_info to include subscription data.
         # You can then extract the subscription plan and calculate available user slots.
         subscription = account_info.get("subscription", {})
-        plan = subscription.get("plan", "unknown")
-        # Here you can define your logic. For example:
-        if plan.lower() == "cm-pro":
+        plan = subscription.get("plan", "Basic").lower() # Default to Basic if plan is missing
+        
+        # Define user limits based on plan
+        user_limit = 5 # Default limit for Basic plan
+        if plan == "cm-pro":
             user_limit = 20
-        elif plan.lower() == "cm-enterprise":
+        elif plan == "cm-enterprise":
+            user_limit = float("inf") # unlimited
+        elif plan == "premium": # Example of another plan
+
             user_limit = float("inf")  # unlimited
         else:
             user_limit = 5  # default for basic plans
@@ -572,25 +578,30 @@ class AccountManagementAgent(BaseAgent):
         current_user_count = len(account_info.get("users", []))
         available_slots = "unlimited" if user_limit == float("inf") else max(0, user_limit - current_user_count)
         
-        # Construct a response message based on this information
-        response_message = (
-            f"I'd be happy to help you add users to your account.\n\n"
-            f"Your current subscription plan is: {plan}.\n"
-            f"Current number of user accounts: {current_user_count}.\n"
-            f"Available user slots: {available_slots}.\n\n"
-            f"To add users, please follow these steps:\n"
-            f"1. Log in to the customer portal at portal.techsolutions.example.com\n"
-            f"2. Navigate to Admin > User Management > Add User\n"
-            f"3. Enter the email addresses for the new users\n"
-            f"4. Select the appropriate role for each new user (Admin, Operator, Auditor, or Viewer)\n"
-            f"5. Customize permissions if needed\n"
-            f"6. Click 'Send Invitation'\n\n"
-            f"If you need to add users beyond your plan's limit, you may consider purchasing additional licenses."
-        )
+        # Use LLM to formulate the response based on retrieved info and query
+        prompt = f"""
+        Customer Query: {query}
+
+        Account Information:
+        - Account ID: {account_id}
+        - Subscription Plan: {plan.capitalize()}
+        - Current Users: {current_user_count}
+        - Available Slots: {available_slots}
+        - Full Account Details: {json.dumps(account_info, indent=2)}
+
+        Instructions:
+        - Address the customer's query regarding their account (subscriptions, users, permissions).
+        - Use the provided account information to answer accurately.
+        - If the query is about adding users, provide clear, step-by-step instructions based on a typical portal process.
+        - Mention the current plan and available slots if relevant to the query.
+        - If the query involves potential changes or permissions, explain the process or limitations based on the account info.
+        - Keep the response helpful, informative, and polite.
+        """
         
         # Optionally, incorporate additional LLM instructions using your llm_utils if desired
         # For simplicity, we return the constructed message here.
-        return response_message
+        response = self.llm_utils.generate_response(prompt, self.system_prompt)
+        return response
 
 # Orchestrator implementation
 class AgentOrchestrator:
